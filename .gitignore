@@ -1,0 +1,12 @@
+/target
+Cargo.lock
+*.sock
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.session
+*.session.tmp
+lock
+.env
+*.env

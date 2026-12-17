@@ -1,0 +1,26 @@
+[Unit]
+Description=zgateway Telegram cloud-first + MTProto fallback Unix gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Configure secrets and flags via EnvironmentFile (chmod 0600, owned by service user).
+EnvironmentFile=/etc/zgateway/zgateway.env
+ExecStart=/usr/local/bin/zgateway \
+    --socket /run/zgateway/api.sock \
+    --state-dir /var/lib/zgateway
+Restart=always
+RestartSec=3
+UMask=0077
+RuntimeDirectory=zgateway
+RuntimeDirectoryMode=0700
+StateDirectory=zgateway
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

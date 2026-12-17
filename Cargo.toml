@@ -1,0 +1,43 @@
+[package]
+name = "zgateway"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Lean single-bot Telegram cloud-first + MTProto fallback gateway over a Unix domain socket"
+readme = "README.md"
+
+[dependencies]
+base64 = "0.22"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = "0.3"
+getrandom = "0.3"
+grammers-client = { version = "0.12.0", default-features = false, features = ["html", "markdown"] }
+grammers-mtsender = "0.12.0"
+grammers-session = { version = "0.12.0", default-features = false, features = ["serde"] }
+grammers-tl-types = "0.12.0"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libc = "0.2"
+mime_guess = "2"
+multer = "3.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "http2"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync", "signal", "io-util"] }
+toml = "0.8"
+tracing = "0.1"
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+hyper = { version = "1", features = ["http1", "client", "server"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
