@@ -663,11 +663,21 @@ impl Transport {
     ) -> Value {
         let media = Self::extract_media_raw(st, raw_msg);
         let has_media = !media.is_empty();
-        let (msg_id, raw_date, text) = match raw_msg {
-            tl::enums::Message::Message(m) => (m.id, m.date as i64, m.message.as_str()),
-            tl::enums::Message::Service(m) => (m.id, m.date as i64, ""),
-            tl::enums::Message::Empty(m) => (m.id, 0, ""),
+        let (msg_id, raw_date, text_owned) = match raw_msg {
+            tl::enums::Message::Message(m) => {
+                let txt = if !m.message.is_empty() {
+                    m.message.clone()
+                } else if let Some(ref rm) = m.rich_message {
+                    extract_tl_rich_message_text(rm)
+                } else {
+                    String::new()
+                };
+                (m.id, m.date as i64, txt)
+            }
+            tl::enums::Message::Service(m) => (m.id, m.date as i64, String::new()),
+            tl::enums::Message::Empty(m) => (m.id, 0, String::new()),
         };
+        let text = text_owned.as_str();
         let date = if raw_date > 0 {
             raw_date
         } else {
@@ -1419,4 +1429,436 @@ fn now_unix_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
+}
+
+const MAX_RICH_DEPTH: usize = 32;
+
+fn push_rich_sep(out: &mut String) {
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+}
+
+fn append_tl_rich_text(out: &mut String, rt: &tl::enums::RichText, depth: usize) {
+    if depth >= MAX_RICH_DEPTH {
+        return;
+    }
+    match rt {
+        tl::enums::RichText::TextEmpty => {}
+        tl::enums::RichText::TextPlain(v) => out.push_str(&v.text),
+        tl::enums::RichText::TextBold(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextItalic(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextUnderline(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextStrike(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextFixed(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextSubscript(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextSuperscript(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextMarked(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextAnchor(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextSpoiler(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextMention(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextHashtag(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextBotCommand(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextCashtag(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextAutoUrl(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextAutoEmail(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextAutoPhone(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextBankCard(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextMentionName(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextDate(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextDiff(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextButton(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextTonAddress(v) => append_tl_rich_text(out, &v.text, depth + 1),
+        tl::enums::RichText::TextEmail(v) => {
+            let start = out.len();
+            append_tl_rich_text(out, &v.text, depth + 1);
+            if out.len() == start {
+                out.push_str(&v.email);
+            }
+        }
+        tl::enums::RichText::TextPhone(v) => {
+            let start = out.len();
+            append_tl_rich_text(out, &v.text, depth + 1);
+            if out.len() == start {
+                out.push_str(&v.phone);
+            }
+        }
+        tl::enums::RichText::TextUrl(v) => {
+            let start = out.len();
+            append_tl_rich_text(out, &v.text, depth + 1);
+            let rendered = &out[start..];
+            if !v.url.is_empty() {
+                if rendered.is_empty() {
+                    out.push_str(&v.url);
+                } else if rendered != v.url {
+                    out.push_str(" (");
+                    out.push_str(&v.url);
+                    out.push(')');
+                }
+            }
+        }
+        tl::enums::RichText::TextMath(v) => out.push_str(&v.source),
+        tl::enums::RichText::TextCustomEmoji(v) => out.push_str(&v.alt),
+        tl::enums::RichText::TextConcat(v) => {
+            for item in &v.texts {
+                append_tl_rich_text(out, item, depth + 1);
+            }
+        }
+        tl::enums::RichText::TextImage(_) => {}
+    }
+}
+
+fn append_tl_page_caption(out: &mut String, cap: &tl::enums::PageCaption, depth: usize) {
+    let tl::enums::PageCaption::Caption(c) = cap;
+    let mut tmp = String::new();
+    append_tl_rich_text(&mut tmp, &c.text, depth + 1);
+    let mut cred = String::new();
+    append_tl_rich_text(&mut cred, &c.credit, depth + 1);
+    if !cred.is_empty() {
+        if !tmp.is_empty() {
+            tmp.push_str(" — ");
+        }
+        tmp.push_str(&cred);
+    }
+    if !tmp.is_empty() {
+        push_rich_sep(out);
+        out.push_str(&tmp);
+    }
+}
+
+fn append_tl_page_blocks(out: &mut String, blocks: &[tl::enums::PageBlock], depth: usize) {
+    if depth >= MAX_RICH_DEPTH {
+        return;
+    }
+    for blk in blocks {
+        append_tl_page_block(out, blk, depth + 1);
+    }
+}
+
+fn append_tl_page_block(out: &mut String, blk: &tl::enums::PageBlock, depth: usize) {
+    if depth >= MAX_RICH_DEPTH {
+        return;
+    }
+    match blk {
+        tl::enums::PageBlock::Unsupported | tl::enums::PageBlock::Anchor(_) => {}
+        tl::enums::PageBlock::Divider => {
+            push_rich_sep(out);
+            out.push_str("---");
+        }
+        tl::enums::PageBlock::Paragraph(v) => append_tl_text_block(out, &v.text, depth),
+        tl::enums::PageBlock::Title(v) => append_tl_text_block(out, &v.text, depth),
+        tl::enums::PageBlock::Subtitle(v) => append_tl_text_block(out, &v.text, depth),
+        tl::enums::PageBlock::Header(v) => append_tl_text_block(out, &v.text, depth),
+        tl::enums::PageBlock::Subheader(v) => append_tl_text_block(out, &v.text, depth),
+        tl::enums::PageBlock::Footer(v) => append_tl_text_block(out, &v.text, depth),
+        tl::enums::PageBlock::Kicker(v) => append_tl_text_block(out, &v.text, depth),
+        tl::enums::PageBlock::Thinking(v) => append_tl_text_block(out, &v.text, depth),
+        tl::enums::PageBlock::Heading1(v) => append_tl_heading(out, 1, &v.text, depth),
+        tl::enums::PageBlock::Heading2(v) => append_tl_heading(out, 2, &v.text, depth),
+        tl::enums::PageBlock::Heading3(v) => append_tl_heading(out, 3, &v.text, depth),
+        tl::enums::PageBlock::Heading4(v) => append_tl_heading(out, 4, &v.text, depth),
+        tl::enums::PageBlock::Heading5(v) => append_tl_heading(out, 5, &v.text, depth),
+        tl::enums::PageBlock::Heading6(v) => append_tl_heading(out, 6, &v.text, depth),
+        tl::enums::PageBlock::Preformatted(v) => {
+            let mut tmp = String::new();
+            append_tl_rich_text(&mut tmp, &v.text, depth + 1);
+            if !tmp.is_empty() {
+                push_rich_sep(out);
+                out.push_str("```");
+                out.push_str(&v.language);
+                out.push('\n');
+                out.push_str(&tmp);
+                if !tmp.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str("```");
+            }
+        }
+        tl::enums::PageBlock::Math(v) => {
+            if !v.source.is_empty() {
+                push_rich_sep(out);
+                out.push_str(&v.source);
+            }
+        }
+        tl::enums::PageBlock::List(v) => {
+            for item in &v.items {
+                let (checkbox, checked, body) = match item {
+                    tl::enums::PageListItem::Text(it) => {
+                        let mut b = String::new();
+                        append_tl_rich_text(&mut b, &it.text, depth + 1);
+                        (it.checkbox, it.checked, b)
+                    }
+                    tl::enums::PageListItem::Blocks(it) => {
+                        let mut b = String::new();
+                        append_tl_page_blocks(&mut b, &it.blocks, depth + 1);
+                        (it.checkbox, it.checked, b)
+                    }
+                };
+                if body.is_empty() {
+                    continue;
+                }
+                push_rich_sep(out);
+                if checkbox {
+                    out.push_str(if checked { "[x] " } else { "[ ] " });
+                } else {
+                    out.push_str("- ");
+                }
+                out.push_str(&body);
+            }
+        }
+        tl::enums::PageBlock::OrderedList(v) => {
+            let mut auto_num = v.start.unwrap_or(1);
+            for item in &v.items {
+                let (checkbox, checked, num_opt, val_opt, body) = match item {
+                    tl::enums::PageListOrderedItem::Text(it) => {
+                        let mut b = String::new();
+                        append_tl_rich_text(&mut b, &it.text, depth + 1);
+                        (it.checkbox, it.checked, it.num.as_deref(), it.value, b)
+                    }
+                    tl::enums::PageListOrderedItem::Blocks(it) => {
+                        let mut b = String::new();
+                        append_tl_page_blocks(&mut b, &it.blocks, depth + 1);
+                        (it.checkbox, it.checked, it.num.as_deref(), it.value, b)
+                    }
+                };
+                if body.is_empty() {
+                    continue;
+                }
+                push_rich_sep(out);
+                if checkbox {
+                    out.push_str(if checked { "[x] " } else { "[ ] " });
+                } else if let Some(lbl) = num_opt.map(str::trim).filter(|s| !s.is_empty()) {
+                    out.push_str(lbl);
+                    if !lbl.ends_with('.') && !lbl.ends_with(')') {
+                        out.push('.');
+                    }
+                    out.push(' ');
+                } else {
+                    let n = val_opt.unwrap_or(auto_num);
+                    out.push_str(&format!("{n}. "));
+                }
+                out.push_str(&body);
+                auto_num = auto_num.saturating_add(1);
+            }
+        }
+        tl::enums::PageBlock::Blockquote(v) => {
+            let mut inner = String::new();
+            append_tl_rich_text(&mut inner, &v.text, depth + 1);
+            let mut cap = String::new();
+            append_tl_rich_text(&mut cap, &v.caption, depth + 1);
+            if !cap.is_empty() {
+                push_rich_sep(&mut inner);
+                inner.push_str("— ");
+                inner.push_str(&cap);
+            }
+            if !inner.is_empty() {
+                push_rich_sep(out);
+                for (i, line) in inner.lines().enumerate() {
+                    if i > 0 {
+                        out.push('\n');
+                    }
+                    out.push_str("> ");
+                    out.push_str(line);
+                }
+            }
+        }
+        tl::enums::PageBlock::BlockquoteBlocks(v) => {
+            let mut inner = String::new();
+            append_tl_page_blocks(&mut inner, &v.blocks, depth + 1);
+            let mut cap = String::new();
+            append_tl_rich_text(&mut cap, &v.caption, depth + 1);
+            if !cap.is_empty() {
+                push_rich_sep(&mut inner);
+                inner.push_str("— ");
+                inner.push_str(&cap);
+            }
+            if !inner.is_empty() {
+                push_rich_sep(out);
+                for (i, line) in inner.lines().enumerate() {
+                    if i > 0 {
+                        out.push('\n');
+                    }
+                    out.push_str("> ");
+                    out.push_str(line);
+                }
+            }
+        }
+        tl::enums::PageBlock::Pullquote(v) => {
+            let mut inner = String::new();
+            append_tl_rich_text(&mut inner, &v.text, depth + 1);
+            let mut cap = String::new();
+            append_tl_rich_text(&mut cap, &v.caption, depth + 1);
+            if !cap.is_empty() {
+                if !inner.is_empty() {
+                    inner.push_str(" — ");
+                }
+                inner.push_str(&cap);
+            }
+            if !inner.is_empty() {
+                push_rich_sep(out);
+                out.push_str("> ");
+                out.push_str(&inner);
+            }
+        }
+        tl::enums::PageBlock::Details(v) => {
+            let mut title = String::new();
+            append_tl_rich_text(&mut title, &v.title, depth + 1);
+            if !title.is_empty() {
+                push_rich_sep(out);
+                out.push_str(&title);
+            }
+            append_tl_page_blocks(out, &v.blocks, depth + 1);
+        }
+        tl::enums::PageBlock::Table(v) => {
+            let mut title = String::new();
+            append_tl_rich_text(&mut title, &v.title, depth + 1);
+            if !title.is_empty() {
+                push_rich_sep(out);
+                out.push_str(&title);
+            }
+            for row in &v.rows {
+                let tl::enums::PageTableRow::Row(r) = row;
+                let mut row_s = String::new();
+                for (i, cell) in r.cells.iter().enumerate() {
+                    let tl::enums::PageTableCell::Cell(c) = cell;
+                    if i > 0 {
+                        row_s.push_str(" | ");
+                    }
+                    if let Some(ref txt) = c.text {
+                        append_tl_rich_text(&mut row_s, txt, depth + 1);
+                    }
+                }
+                if !row_s.is_empty() {
+                    push_rich_sep(out);
+                    out.push_str(&row_s);
+                }
+            }
+        }
+        tl::enums::PageBlock::Collage(v) => {
+            append_tl_page_blocks(out, &v.items, depth + 1);
+            append_tl_page_caption(out, &v.caption, depth);
+        }
+        tl::enums::PageBlock::Slideshow(v) => {
+            append_tl_page_blocks(out, &v.items, depth + 1);
+            append_tl_page_caption(out, &v.caption, depth);
+        }
+        tl::enums::PageBlock::Cover(v) => append_tl_page_block(out, &v.cover, depth + 1),
+        tl::enums::PageBlock::EmbedPost(v) => {
+            append_tl_page_blocks(out, &v.blocks, depth + 1);
+            append_tl_page_caption(out, &v.caption, depth);
+        }
+        tl::enums::PageBlock::Photo(v) => append_tl_page_caption(out, &v.caption, depth),
+        tl::enums::PageBlock::Video(v) => append_tl_page_caption(out, &v.caption, depth),
+        tl::enums::PageBlock::Audio(v) => append_tl_page_caption(out, &v.caption, depth),
+        tl::enums::PageBlock::Document(v) => append_tl_page_caption(out, &v.caption, depth),
+        tl::enums::PageBlock::Embed(v) => append_tl_page_caption(out, &v.caption, depth),
+        tl::enums::PageBlock::Map(v) => append_tl_page_caption(out, &v.caption, depth),
+        tl::enums::PageBlock::InputPageBlockMap(v) => append_tl_page_caption(out, &v.caption, depth),
+        tl::enums::PageBlock::AuthorDate(v) => {
+            let mut tmp = String::new();
+            append_tl_rich_text(&mut tmp, &v.author, depth + 1);
+            if !tmp.is_empty() {
+                push_rich_sep(out);
+                out.push_str(&tmp);
+            }
+        }
+        tl::enums::PageBlock::Channel(_)
+        | tl::enums::PageBlock::RelatedArticles(_)
+        | tl::enums::PageBlock::ButtonRow(_) => {}
+    }
+}
+
+fn append_tl_text_block(out: &mut String, rt: &tl::enums::RichText, depth: usize) {
+    let mut tmp = String::new();
+    append_tl_rich_text(&mut tmp, rt, depth + 1);
+    if !tmp.is_empty() {
+        push_rich_sep(out);
+        out.push_str(&tmp);
+    }
+}
+
+fn append_tl_heading(out: &mut String, level: usize, rt: &tl::enums::RichText, depth: usize) {
+    let mut tmp = String::new();
+    append_tl_rich_text(&mut tmp, rt, depth + 1);
+    if !tmp.is_empty() {
+        push_rich_sep(out);
+        for _ in 0..level.clamp(1, 6) {
+            out.push('#');
+        }
+        out.push(' ');
+        out.push_str(&tmp);
+    }
+}
+
+fn extract_tl_rich_message_text(rm: &tl::enums::RichMessage) -> String {
+    let tl::enums::RichMessage::Message(m) = rm;
+    let mut out = String::new();
+    append_tl_page_blocks(&mut out, &m.blocks, 0);
+    out
+}
+
+#[cfg(test)]
+mod rich_message_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_paragraph_and_ordered_list_from_tl_rich_message() {
+        let rm = tl::enums::RichMessage::Message(tl::types::RichMessage {
+            rtl: false,
+            part: false,
+            blocks: vec![
+                tl::enums::PageBlock::Paragraph(tl::types::PageBlockParagraph {
+                    text: tl::enums::RichText::TextConcat(tl::types::TextConcat {
+                        texts: vec![
+                            tl::enums::RichText::TextCustomEmoji(tl::types::TextCustomEmoji {
+                                document_id: 1,
+                                alt: "🎙".to_string(),
+                            }),
+                            tl::enums::RichText::TextPlain(tl::types::TextPlain {
+                                text: " Plan:".to_string(),
+                            }),
+                        ],
+                    }),
+                }),
+                tl::enums::PageBlock::OrderedList(tl::types::PageBlockOrderedList {
+                    reversed: false,
+                    start: Some(1),
+                    r#type: None,
+                    items: vec![
+                        tl::enums::PageListOrderedItem::Text(tl::types::PageListOrderedItemText {
+                            checkbox: false,
+                            checked: false,
+                            num: Some("1".to_string()),
+                            text: tl::enums::RichText::TextPlain(tl::types::TextPlain {
+                                text: "First item".to_string(),
+                            }),
+                            value: Some(1),
+                            r#type: None,
+                        }),
+                        tl::enums::PageListOrderedItem::Blocks(tl::types::PageListOrderedItemBlocks {
+                            checkbox: false,
+                            checked: false,
+                            num: Some("2.".to_string()),
+                            blocks: vec![tl::enums::PageBlock::Paragraph(tl::types::PageBlockParagraph {
+                                text: tl::enums::RichText::TextBold(Box::new(tl::types::TextBold {
+                                    text: tl::enums::RichText::TextPlain(tl::types::TextPlain {
+                                        text: "Second item".to_string(),
+                                    }),
+                                })),
+                            })],
+                            value: Some(2),
+                            r#type: None,
+                        }),
+                    ],
+                }),
+            ],
+            photos: vec![],
+            documents: vec![],
+        });
+
+        assert_eq!(
+            extract_tl_rich_message_text(&rm),
+            "🎙 Plan:\n1. First item\n2. Second item"
+        );
+    }
 }
